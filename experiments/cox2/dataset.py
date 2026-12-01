@@ -12,17 +12,21 @@ PREFIX = "COX2"
 @dataclass(frozen=True)
 class Graph:
     node_features: np.ndarray  # (num_nodes, num_features) float32
-    edges: np.ndarray          # (num_edges, 2) int64, local node indices 0..num_nodes-1
-    label: int                 # 0..num_classes-1
+    edges: np.ndarray  # (num_edges, 2) int64, local node indices 0..num_nodes-1
+    label: int  # 0..num_classes-1
 
 
 def _read_matrix(path: Path, dtype: type) -> np.ndarray:
     rows: list[list[float]] = []
     for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line:
+        cleaned = line.strip()
+        if not cleaned:
             continue
-        tokens = [tok.strip() for tok in line.replace(",", " ").split() if tok.strip()]
+        tokens = [
+            tok.strip()
+            for tok in cleaned.replace(",", " ").split()
+            if tok.strip()
+        ]
         rows.append([float(tok) for tok in tokens])
     if not rows:
         return np.empty((0, 0), dtype=dtype)
@@ -31,8 +35,15 @@ def _read_matrix(path: Path, dtype: type) -> np.ndarray:
 
 def load(data_dir: Path = DATA_DIR) -> tuple[list[Graph], np.ndarray]:
     """Loads COX2 graphs and returns `(graphs, labels)`."""
-    indicator = _read_matrix(data_dir / f"{PREFIX}_graph_indicator.txt", np.int64).ravel() - 1
-    raw_graph_labels = _read_matrix(data_dir / f"{PREFIX}_graph_labels.txt", np.int64).ravel()
+    indicator = (
+        _read_matrix(
+            data_dir / f"{PREFIX}_graph_indicator.txt", np.int64
+        ).ravel()
+        - 1
+    )
+    raw_graph_labels = _read_matrix(
+        data_dir / f"{PREFIX}_graph_labels.txt", np.int64
+    ).ravel()
     _, labels = np.unique(raw_graph_labels, return_inverse=True)
 
     edges_global = _read_matrix(data_dir / f"{PREFIX}_A.txt", np.int64) - 1
@@ -68,7 +79,9 @@ def load(data_dir: Path = DATA_DIR) -> tuple[list[Graph], np.ndarray]:
         global_to_local[nodes, 0] = g_idx
         global_to_local[nodes, 1] = np.arange(len(nodes), dtype=np.int64)
 
-    per_graph_edges: list[list[tuple[int, int]]] = [[] for _ in range(num_graphs)]
+    per_graph_edges: list[list[tuple[int, int]]] = [
+        [] for _ in range(num_graphs)
+    ]
     for u, v in edges_global:
         if u < 0 or v < 0 or u >= len(indicator) or v >= len(indicator):
             continue

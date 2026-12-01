@@ -32,9 +32,13 @@ class OpCounter:
         return self.binds + self.bundles + self.permutes
 
 
-def _standardize_features(graphs: list[Graph], seen_idx: np.ndarray) -> list[Graph]:
+def _standardize_features(
+    graphs: list[Graph], seen_idx: np.ndarray
+) -> list[Graph]:
     # Standardize continuous columns using seen split stats; leave binary/one-hot columns intact
-    seen_nf = np.concatenate([graphs[i].node_features for i in seen_idx], axis=0)
+    seen_nf = np.concatenate(
+        [graphs[i].node_features for i in seen_idx], axis=0
+    )
     is_binary = np.all((seen_nf == 0.0) | (seen_nf == 1.0), axis=0)
     mean = seen_nf.mean(axis=0)
     std = np.where(seen_nf.std(axis=0) < 1e-6, 1.0, seen_nf.std(axis=0))
@@ -44,7 +48,9 @@ def _standardize_features(graphs: list[Graph], seen_idx: np.ndarray) -> list[Gra
         nf = g.node_features.copy()
         cont_cols = ~is_binary
         if np.any(cont_cols):
-            nf[:, cont_cols] = (nf[:, cont_cols] - mean[cont_cols]) / std[cont_cols]
+            nf[:, cont_cols] = (nf[:, cont_cols] - mean[cont_cols]) / std[
+                cont_cols
+            ]
         out.append(Graph(node_features=nf, edges=g.edges, label=g.label))
     return out
 
@@ -58,7 +64,9 @@ def graph_summary_features(graphs: list[Graph]) -> np.ndarray:
         num_nodes = float(len(nf))
         num_edges = float(len(g.edges))
         avg_deg = (2.0 * num_edges / num_nodes) if num_nodes > 0 else 0.0
-        feats.append(np.concatenate([mean_f, sum_f, [num_nodes, num_edges, avg_deg]]))
+        feats.append(
+            np.concatenate([mean_f, sum_f, [num_nodes, num_edges, avg_deg]])
+        )
     return np.stack(feats).astype(np.float32)
 
 
@@ -72,7 +80,11 @@ def _node_hvs(
 
 
 def encode_node_bundle(
-    graphs: list[Graph], dim: int, seed: int, device: torch.device, ops: OpCounter
+    graphs: list[Graph],
+    dim: int,
+    seed: int,
+    device: torch.device,
+    ops: OpCounter,
 ) -> tuple[torch.Tensor, int]:
     gen = torch.Generator(device=device).manual_seed(seed)
     in_dim = graphs[0].node_features.shape[1]
@@ -91,7 +103,11 @@ def encode_node_bundle(
 
 
 def encode_neighbor_graph(
-    graphs: list[Graph], dim: int, seed: int, device: torch.device, ops: OpCounter
+    graphs: list[Graph],
+    dim: int,
+    seed: int,
+    device: torch.device,
+    ops: OpCounter,
 ) -> tuple[torch.Tensor, int]:
     gen = torch.Generator(device=device).manual_seed(seed)
     in_dim = graphs[0].node_features.shape[1]
@@ -108,8 +124,12 @@ def encode_neighbor_graph(
         acc = nodes.sum(dim=0)
         ops.bundles += max(0, n - 1)
         if len(g.edges) > 0:
-            src = torch.from_numpy(g.edges[:, 0]).to(device=device, dtype=torch.long)
-            dst = torch.from_numpy(g.edges[:, 1]).to(device=device, dtype=torch.long)
+            src = torch.from_numpy(g.edges[:, 0]).to(
+                device=device, dtype=torch.long
+            )
+            dst = torch.from_numpy(g.edges[:, 1]).to(
+                device=device, dtype=torch.long
+            )
             msg = torchhd.bind(nodes[src], edge_role.expand(len(src), -1))
             ops.binds += len(src)
             agg = torch.zeros((n, dim), device=device, dtype=msg.dtype)
@@ -117,7 +137,10 @@ def encode_neighbor_graph(
             ops.bundles += len(src)
             # Degree-normalized neighbor bundle so high-degree nodes don't overpower features
             deg = (
-                torch.bincount(dst, minlength=n).clamp(min=1).unsqueeze(1).to(agg.dtype)
+                torch.bincount(dst, minlength=n)
+                .clamp(min=1)
+                .unsqueeze(1)
+                .to(agg.dtype)
             )
             norm_agg = (agg / deg).sum(dim=0)
             ops.bundles += max(0, n - 1)
@@ -141,7 +164,9 @@ def fit_eval_centroid(
         device=hvs.device, dtype=torch.long
     )
     x_test = torch.nn.functional.normalize(hvs[test_idx].float(), dim=-1)
-    y_test = torch.from_numpy(labels[test_idx]).to(device=hvs.device, dtype=torch.long)
+    y_test = torch.from_numpy(labels[test_idx]).to(
+        device=hvs.device, dtype=torch.long
+    )
 
     num_classes = int(max(y_train.max(), y_test.max()).item()) + 1
     model = Centroid(x_train.shape[-1], num_classes).to(hvs.device)
@@ -179,7 +204,10 @@ def main() -> None:
     x_tab = graph_summary_features(graphs)
     for name, clf in [
         ("logistic regression", LogisticRegression(max_iter=2000)),
-        ("random forest", RandomForestClassifier(random_state=0, n_estimators=200)),
+        (
+            "random forest",
+            RandomForestClassifier(random_state=0, n_estimators=200),
+        ),
     ]:
         clf.fit(x_tab[seen], labels[seen])
         row(name, [float(clf.score(x_tab[test], labels[test]))])

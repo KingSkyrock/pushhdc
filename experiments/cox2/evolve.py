@@ -24,7 +24,9 @@ def _standardize_node_features(
     graphs: list[Graph], seen_idx: np.ndarray
 ) -> list[np.ndarray]:
     """Standardizes continuous node feature columns using `seen` split stats."""
-    seen_nf = np.concatenate([graphs[i].node_features for i in seen_idx], axis=0)
+    seen_nf = np.concatenate(
+        [graphs[i].node_features for i in seen_idx], axis=0
+    )
     is_binary = np.all((seen_nf == 0.0) | (seen_nf == 1.0), axis=0)
     mean = seen_nf.mean(axis=0, dtype=np.float32)
     std = seen_nf.std(axis=0, dtype=np.float32)
@@ -35,7 +37,9 @@ def _standardize_node_features(
     for g in graphs:
         nf = g.node_features.astype(np.float32).copy()
         if np.any(cont_cols):
-            nf[:, cont_cols] = (nf[:, cont_cols] - mean[cont_cols]) / std[cont_cols]
+            nf[:, cont_cols] = (nf[:, cont_cols] - mean[cont_cols]) / std[
+                cont_cols
+            ]
         out.append(nf)
     return out
 
@@ -56,12 +60,16 @@ def _pooled_graph_channels(
     rng = np.random.default_rng(codebook)
     in_dim = standardized_features[0].shape[1]
     proj = rng.standard_normal((in_dim, dimension), dtype=np.float32)
-    edge_role = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=(dimension,))
+    edge_role = rng.choice(
+        np.array([-1.0, 1.0], dtype=np.float32), size=(dimension,)
+    )
 
     node_ch = np.zeros((len(graphs), 1, dimension), dtype=np.float32)
     nbr_ch = np.zeros((len(graphs), 1, dimension), dtype=np.float32)
 
-    for idx, (nf, g) in enumerate(zip(standardized_features, graphs, strict=True)):
+    for idx, (nf, g) in enumerate(
+        zip(standardized_features, graphs, strict=True)
+    ):
         n = len(nf)
         if n == 0:
             continue
@@ -135,6 +143,7 @@ def main() -> None:
 
     perc_scores: list[float] = []
     for s in SEEDS:
+
         def inputs(codebook: int, seed: int = s) -> list[np.ndarray]:
             return _pooled_graph_channels(
                 std_features, graphs, codebook + seed, DIMENSION
@@ -151,9 +160,7 @@ def main() -> None:
         )
 
         evaluator = Evaluator(inputs(0), labels, seen, seed=s)
-        result = evolve(
-            evaluator.spawner(), evaluator, seed=s, workers=WORKERS
-        )
+        result = evolve(evaluator.spawner(), evaluator, seed=s, workers=WORKERS)
         encoded_hvs, cost = evaluator.encode(result.best_genome)
         perc_acc = (
             _eval_perceptron_centroid(encoded_hvs, labels, seen, test)
