@@ -1,4 +1,4 @@
-"""NysHD, the encoder the string experiments compare against.
+"""NysHD, the encoder the string and graph experiments compare against.
 
 NysHD (Zhao et al., AAAI 2025) turns a similarity between samples, called a
 kernel, into an hv by comparing each sample with training samples, called
@@ -8,11 +8,17 @@ pair kernel. This runs NysHD's own code for that kernel with no changes, from
 a clone of their code in `nyshd/` at the top of this repo. Their code is at
 https://github.com/QuanlingZhao/AAAI-25-Bridging-the-Gap-Between-HDC-and-Kernel-Methods-via-the-Nystrom-Method
 
-We wrote the code that makes hvs from that kernel and picks its setting.
+Its graph kernel is the propagation kernel of the grakel package, in the form
+for labels on the nodes or the form for numbers on the nodes. The graph
+baselines in `experiments.graphs.baselines` call it the way their code does
+and make hvs from it with `encode` and `with_chosen_setting` from here.
+
+We wrote the code that makes hvs from these kernels and picks their setting.
 `encode` does what `encode` in their `NysHD_train.py` does, without its
 constant scale, which changes no cosine. The hvs then go to the same
-nearest-centroid classifier as every other encoder here, not to the
-retraining in their code.
+nearest-centroid classifier as every other encoder here, and
+`retrained_accuracy` in `experiments.protocol` gives their accuracy with the
+classifier that their code trains as well.
 
 Their code uses one kernel setting for each dataset. Here NysHD tries the
 settings near theirs and keeps the one with the best accuracy in
@@ -21,7 +27,7 @@ for evolution.
 """
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -103,11 +109,15 @@ def kernels(
 def encode(
     kernel: KernelFunction,
     pool: np.ndarray,
-    rows: np.ndarray,
+    batches: Sequence[np.ndarray],
     dimension: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """the NysHD hvs of the samples in `rows`, with landmarks from `pool`."""
+    """the NysHD hvs of the samples of each of `batches` in turn, with
+    landmarks from `pool`. their code compares the landmarks with train and
+    then with test, one call each, and a kernel can give a sample other
+    values when other samples share its call, so each batch gets its own
+    call here too."""
     # the number of landmarks that NysHD's code takes from train
     count = min(max(int(len(pool) * 0.02), 300), len(pool))
     landmarks = rng.choice(pool, size=count, replace=False)
@@ -116,7 +126,25 @@ def encode(
     projection = rng.uniform(-1, 1, size=(dimension, len(landmarks)))
     projection /= np.linalg.norm(projection, axis=1, keepdims=True)
     encoding = projection @ np.diag(values**-0.5) @ vectors.T
-    return np.sign(kernel(rows, landmarks) @ encoding.T)
+    compared = np.concatenate([kernel(rows, landmarks) for rows in batches])
+    return np.sign(compared @ encoding.T)
+
+
+def encode_split(
+    kernel: KernelFunction,
+    train: np.ndarray,
+    test: np.ndarray,
+    dimension: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """the NysHD hvs of every sample, in the order of the sample numbers,
+    with landmarks from `train`. `train` and `test` hold every sample between
+    them, and they go to the kernel as their code sends train and test, train
+    first and each in its own order."""
+    hvs = encode(kernel, train, [train, test], dimension, rng)
+    out = np.empty_like(hvs)
+    out[np.concatenate([train, test])] = hvs
+    return out
 
 
 def cross_validated(
@@ -133,33 +161,48 @@ def cross_validated(
     for fold, held_out in enumerate(np.array_split(order, 5)):
         inner = np.setdiff1d(order, held_out)
         rng = np.random.default_rng(100 + fold)
-        hvs = encode(kernel, train[inner], train, dimension, rng)
+        # the held-out samples go to the kernel in a call of their own, as
+        # test does in their code
+        rows = train[np.concatenate([inner, held_out])]
+        hvs = encode(
+            kernel,
+            train[inner],
+            [train[inner], train[held_out]],
+            dimension,
+            rng,
+        )
+        seen = np.arange(len(inner))
         accuracies.append(
-            centroid_accuracy(hvs, labels[train], inner, held_out)
+            centroid_accuracy(
+                hvs, labels[rows], seen, np.arange(len(inner), len(rows))
+            )
         )
     return float(np.mean(accuracies))
 
 
-def with_chosen_setting(
-    kernels: dict[Setting, KernelFunction],
+def with_chosen_setting[S](
+    kernels: dict[S, KernelFunction],
     labels: np.ndarray,
     train: np.ndarray,
-) -> tuple[Encoder, Callable[[int], Setting]]:
+    test: np.ndarray | None = None,
+) -> tuple[Encoder, Callable[[int], S]]:
     """the NysHD encoder, and the kernel setting that it uses at each
     dimension. the setting is the one with the best accuracy in
-    cross-validation on `train`."""
+    cross-validation on `train`. the encoder makes hvs as `encode_split`
+    does, and `test` is every sample not in `train` unless it is given."""
+    if test is None:
+        test = np.setdiff1d(np.arange(len(labels)), train)
 
     @cache
-    def setting(dimension: int) -> Setting:
+    def setting(dimension: int) -> S:
         return max(
             kernels,
             key=lambda s: cross_validated(kernels[s], labels, train, dimension),
         )
 
-    every = np.arange(len(labels))
-
     def encoder(dimension: int, rng: np.random.Generator) -> np.ndarray:
-        return encode(kernels[setting(dimension)], train, every, dimension, rng)
+        kernel = kernels[setting(dimension)]
+        return encode_split(kernel, train, test, dimension, rng)
 
     return encoder, setting
 
