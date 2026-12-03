@@ -8,7 +8,9 @@ cells. `enzymes` is the ENZYMES dataset of proteins, where each node is a
 part of the protein's structure with 18 numbers that describe it, and each
 label is one of 6 classes of enzyme. `bzr` is the BZR dataset of molecules,
 where the numbers of each atom are its place in space, and each label says
-if a molecule binds to a receptor in the brain. All come from the TU Dortmund
+if a molecule binds to a receptor in the brain. `cox2` is the COX2 dataset
+of molecules, with the same numbers on each atom as `bzr`, and each label
+says if a molecule blocks the COX-2 enzyme. All come from the TU Dortmund
 collection of graph datasets, in the order that NysHD's code loads them, so
 their kernel and our encoders see the same graphs.
 """
@@ -26,12 +28,18 @@ from pushhdc.levels import level_hvs, levels
 DATA = Path(__file__).parents[2] / "data"
 URL = "https://www.chrsmrrs.com/graphkerneldatasets/{}.zip"
 # the name of each dataset in the collection, and its number of graphs
-NAMES = {"mutag": "MUTAG", "nci1": "NCI1", "enzymes": "ENZYMES", "bzr": "BZR"}
-SIZES = {"mutag": 188, "nci1": 4110, "enzymes": 600, "bzr": 405}
+NAMES = {
+    "mutag": "MUTAG",
+    "nci1": "NCI1",
+    "enzymes": "ENZYMES",
+    "bzr": "BZR",
+    "cox2": "COX2",
+}
+SIZES = {"mutag": 188, "nci1": 4110, "enzymes": 600, "bzr": 405, "cox2": 467}
 # the datasets whose nodes carry numbers. NysHD's code asks for the numbers
 # in place of the node labels whenever a dataset has them, so the encoders
 # of these datasets read the numbers and not the labels
-WITH_NUMBERS = {"enzymes", "bzr"}
+WITH_NUMBERS = {"enzymes", "bzr", "cox2"}
 # each number of a node becomes one of this many levels
 LEVELS = 100
 # the learning rate of the classifier in NysHD's code, which is the same for

@@ -1,8 +1,8 @@
 """Baselines for NysHD's datasets of graphs.
 
 Run with `uv run --with grakel python -m experiments.graphs.baselines mutag`,
-or `nci1`, `enzymes` or `bzr` in place of `mutag`. The NysHD rows need grakel,
-which has the graph kernels that NysHD's code uses.
+or `nci1`, `enzymes`, `bzr` or `cox2` in place of `mutag`. The NysHD rows
+need grakel, which has the graph kernels that NysHD's code uses.
 """
 
 import sys
@@ -34,7 +34,7 @@ SEEDS = range(5)
 # NysHD's code sets `t_max` by hand for each dataset, and the values it uses
 # for all its datasets lie from 1 to 10
 T_MAXES = list(range(1, 11))
-THEIR_T_MAX = {"mutag": 10, "nci1": 5, "enzymes": 1, "bzr": 1}
+THEIR_T_MAX = {"mutag": 10, "nci1": 5, "enzymes": 1, "bzr": 1, "cox2": 5}
 
 
 # one hv of -1s and 1s for each node label

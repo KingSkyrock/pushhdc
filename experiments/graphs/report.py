@@ -1,7 +1,7 @@
 """Writes the baselines and an evolved encoder to `results/<dataset>.txt`.
 
 Run with `uv run --with grakel python -m experiments.graphs.report mutag`, or
-`nci1`, `enzymes` or `bzr` in place of `mutag`.
+`nci1`, `enzymes`, `bzr` or `cox2` in place of `mutag`.
 """
 
 import sys

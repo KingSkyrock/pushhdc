@@ -2,7 +2,7 @@
 test accuracy.
 
 Run with `uv run python -m experiments.graphs.evolve mutag`, or `nci1`,
-`enzymes` or `bzr` in place of `mutag`.
+`enzymes`, `bzr` or `cox2` in place of `mutag`.
 """
 
 import sys
