@@ -12,11 +12,19 @@ from pushhdc.encoder_ops import (
     largest_int,
 )
 from pushhdc.fitness import Fitness, Probe
-from pushhdc.inputs import Lookup, SameLength, by_length, checked_lengths
+from pushhdc.inputs import (
+    Lookup,
+    SameLength,
+    by_length,
+    checked_lengths,
+    fewest_steps,
+    reaches,
+)
 from pushhdc.kernel import Kernel
 from pushhdc.pyshgp.gp.genome import GeneSpawner, genome_to_code
 from pushhdc.pyshgp.push.program import Program, ProgramSignature
 from pushhdc.recording import record_ops, replay
+from pushhdc.units import connected_ops
 
 # the evaluator keeps the probe results of this many recent genomes, which
 # covers a few generations of a usual population
@@ -42,9 +50,11 @@ class Evaluator:
     program applies the same ops to every unit, so even a short program
     encodes every piece in the same way, and the evaluator then bundles the
     units of each sample into a single hv. with `unit_ops`, a program can also
-    combine each unit with a later one and keep only some of the units, which
-    lets evolution decide how the units group together. this only makes sense
-    when the units are in order, as the positions of a sequence are.
+    combine each unit with the units a set number of steps after it and, when
+    the units are in order, keep only some of the units, which lets evolution
+    decide how the units group together. this only makes sense when the units
+    are in order, as the positions of a sequence are, or have connections,
+    which `edges` gives.
 
     `samples` are the samples that evolution may see, which is everything but
     the test split. k-fold cross-validation scores each of the `folds` parts
@@ -73,6 +83,20 @@ class Evaluator:
     out, so they can hold any values, and each sample gets the same hv that it
     would get alone. the program runs one time for each different length, so
     many different lengths make scoring slower.
+
+    `edges` gives the connections between the units of each sample, the test
+    samples included, for example the bonds between the atoms of a molecule.
+    `edges[i]` holds pairs (a, b), each meaning that unit b is one step after
+    unit a in sample i, so a connection that goes both ways is given both
+    ways. `hv_shift_units` then gives each unit the sum of the units that are
+    a set number of steps after it by the fewest steps along the connections.
+    without `edges`, the units are in order and each unit has the next unit
+    one step after it. with `edges`, the number of a unit means nothing from
+    one sample to the next, so `hv_keep_units` is left out, and an input that
+    every sample shares should not hold a different hv for each unit. the
+    shift costs nothing when no unit of the samples that evolution sees has
+    two units the same number of steps after it, because it then only moves
+    data, and costs as much as a bundle when it adds units.
     """
 
     def __init__(
@@ -86,14 +110,19 @@ class Evaluator:
         unit_ops: bool = False,
         lengths: Sequence[int] | np.ndarray | None = None,
         sources: Sequence[Any] | np.ndarray | None = None,
+        edges: Sequence[Any] | None = None,
     ) -> None:
         self.arity = len(inputs)
         lengths = checked_lengths(inputs, lengths)
-        # the ints of the unit operations come from the lengths of the samples
-        # that evolution sees, never from the test samples
-        self.seen_lengths = lengths[samples]
+        if edges is not None and not unit_ops:
+            raise ValueError("edges need unit_ops, the ops that read them")
+        steps = None if edges is None else fewest_steps(edges, lengths)
+        # the ints of the unit operations come from how far the samples that
+        # evolution sees reach, never from the test samples
+        reach = reaches(lengths, steps)
+        self.seen_reaches = reach[samples]
         # the largest int that new genes get with `unit_ops`
-        self.largest_int = largest_int(self.seen_lengths)
+        self.largest_int = largest_int(self.seen_reaches)
         # the samples get shuffled in case they are sorted by class, which
         # could put most of a class in one fold. this happens once, so every
         # genome gets the same folds. with `sources`, the folds come from a
@@ -112,14 +141,21 @@ class Evaluator:
         # runs programs on them
         self.seen_samples = samples
         self.other_samples = np.setdiff1d(np.arange(len(lengths)), samples)
-        self.seen_by_length = by_length(inputs, lengths, samples)
-        self.other_by_length = by_length(inputs, lengths, self.other_samples)
+        self.seen_by_length = by_length(inputs, lengths, samples, steps)
+        self.other_by_length = by_length(
+            inputs, lengths, self.other_samples, steps
+        )
         self.probes_by_length = by_length(
-            inputs, lengths, _probe_samples(shuffled, samples, lengths)
+            inputs, lengths, _probe_samples(shuffled, samples, reach), steps
         )
         self._probe_results: dict[Any, _ProbeResult] = {}
         self.unit_ops = unit_ops
-        self.instructions = encoder_instructions(unit_ops)
+        self.instructions = encoder_instructions(
+            unit_ops,
+            in_order=steps is None,
+            shift_adds=steps is not None
+            and any(_adds_units(steps[sample]) for sample in samples),
+        )
 
     def spawner(self) -> GeneSpawner:
         """makes random genes that match this evaluator's inputs and ops."""
@@ -127,7 +163,7 @@ class Evaluator:
             self.instructions,
             self.arity,
             unit_ops=self.unit_ops,
-            seen_lengths=self.seen_lengths,
+            seen_reaches=self.seen_reaches,
         )
 
     def encode(self, genome: Any) -> tuple[np.ndarray | None, int]:
@@ -204,7 +240,12 @@ class Evaluator:
         if recording is None:
             return None, cost
         sums = [
-            replay(recording, group.inputs).data.sum(axis=1) for group in groups
+            replay(
+                recording,
+                group.inputs,
+                None if group.steps is None else connected_ops(group.steps),
+            ).data.sum(axis=1)
+            for group in groups
         ]
         count = sum(len(group.places) for group in groups)
         hvs = np.empty((count, sums[0].shape[1]), sums[0].dtype)
@@ -292,13 +333,24 @@ def _held_out_by_source(
 
 
 # a few samples for `fingerprint` and `kernel`, which makes them much cheaper
-# than a full run. they include the longest sample, so they see every unit
-# that evolution sees
+# than a full run. they include the sample that reaches farthest, so that
+# every shift that gives something on the samples that evolution sees also
+# gives something on the probes. for units in order, that is the longest
+# sample
 def _probe_samples(
-    shuffled: np.ndarray, samples: np.ndarray, lengths: np.ndarray
+    shuffled: np.ndarray, samples: np.ndarray, reach: np.ndarray
 ) -> np.ndarray:
     probes = shuffled[:_PROBE_COUNT]
-    longest = samples[np.argmax(lengths[samples])]
-    if lengths[longest] > lengths[probes].max():
-        probes = np.append(probes[:-1], longest)
+    farthest = samples[np.argmax(reach[samples])]
+    if reach[farthest] > reach[probes].max():
+        probes = np.append(probes[:-1], farthest)
     return probes
+
+
+# whether some unit of a sample has two units the same number of steps after
+# it, so that the shift adds hvs. `steps` is shaped (units, units), and
+# sorting each unit's steps puts equal ones side by side
+def _adds_units(steps: np.ndarray) -> bool:
+    ordered = np.sort(steps, axis=-1)
+    repeats = (ordered[:, 1:] == ordered[:, :-1]) & (ordered[:, 1:] >= 0)
+    return bool(repeats.any())

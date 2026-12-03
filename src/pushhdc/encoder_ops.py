@@ -16,28 +16,37 @@ from pushhdc.units import unit_instructions
 _FREE_OPS = {"hv_permute", "hv_shift_units", "hv_keep_units", "hypervector_dup"}
 
 
-def encoder_instructions(unit_ops: bool) -> InstructionSet:
+def encoder_instructions(
+    unit_ops: bool, *, in_order: bool = True, shift_adds: bool = False
+) -> InstructionSet:
     """the ops that an encoder program can use, with their costs. an encoder
     only needs the hv ops, because measuring similarity is the classifier's
     job, and every op that does arithmetic costs the same. with `unit_ops`,
-    it also gets the ops that combine and keep units, and `hypervector_dup`."""
+    it also gets the ops that combine and keep units, and `hypervector_dup`.
+    when the units have connections in place of an order, `in_order` is
+    false and keep is left out. `shift_adds` says that some unit has more
+    than one unit the same number of steps after it, so the shift adds hvs
+    and costs as much as a bundle."""
     instructions = hdc_instruction_set(register_core=False)
     instructions.unregister("hv_cosine_sim")
     if unit_ops:
-        instructions.register_list(unit_instructions())
+        instructions.register_list(unit_instructions(in_order))
         # lets a program use one result more than once without making it
         # again
         instructions.register_core_by_name("hypervector_dup$")
+    free = (_FREE_OPS - {"hv_shift_units"}) if shift_adds else _FREE_OPS
     for name, instruction in instructions.items():
-        instruction.cost = 0 if name in _FREE_OPS else 1
+        instruction.cost = 0 if name in free else 1
     return instructions
 
 
-def largest_int(seen_lengths: np.ndarray) -> int:
-    """the largest int that a new gene gets with `unit_ops`, which is the place
-    of the last unit in the longest sample. `seen_lengths` gives the number of
-    units of each sample that evolution sees."""
-    return int(seen_lengths.max()) - 1
+def largest_int(seen_reaches: np.ndarray) -> int:
+    """the largest int that a new gene gets with `unit_ops`, which is the
+    most steps that a shift can take and still give something. for units in
+    order, that is the place of the last unit in the longest sample.
+    `seen_reaches` gives how far each sample that evolution sees reaches (see
+    `pushhdc.inputs.reaches`)."""
+    return int(seen_reaches.max()) - 1
 
 
 def encoder_spawner(
@@ -45,31 +54,33 @@ def encoder_spawner(
     arity: int,
     *,
     unit_ops: bool,
-    seen_lengths: np.ndarray,
+    seen_reaches: np.ndarray,
 ) -> GeneSpawner:
     """makes random genes from `instructions` for a program with `arity`
     inputs. with `unit_ops`, the genes also hold random ints from 0 to
-    `largest_int`. `seen_lengths` gives the number of units of each sample
-    that evolution sees."""
+    `largest_int`. `seen_reaches` gives how far each sample that evolution
+    sees reaches, which for units in order is its number of units."""
     if unit_ops:
         # the unit ops read ints as shift distances and as the ends of a
         # range, and `hv_permute` reads the same ints. half of the ints are
-        # drawn from 0 to the last unit of the longest sample, so that a
-        # program can reach the far end of long samples or find where samples
-        # end. the other half are drawn as a place inside a random sample, so
-        # that short shifts and ranges that fit a typical sample stay common
-        # even when most samples are much shorter than the longest
-        largest = largest_int(seen_lengths)
+        # drawn from 0 to the most steps that a shift can take in the sample
+        # that reaches farthest, so that a program can reach the far end of
+        # long samples or find where samples end. the other half are drawn
+        # below the reach of a random sample, which for units in order is a
+        # place inside it, so that short shifts and ranges that fit a typical
+        # sample stay common even when most samples reach much less far than
+        # the farthest
+        largest = largest_int(seen_reaches)
         # an empty sample has no place, so it is left out
-        nonempty = seen_lengths[seen_lengths > 0]
-        # when every sample is either empty or as long as the longest, both
-        # halves would draw from the same range, so the draw skips the choice
-        # between them. that way a seed gives exactly the ints of a plain draw
-        # from 0 to the last unit
-        one_length = bool((nonempty == largest + 1).all())
+        nonempty = seen_reaches[seen_reaches > 0]
+        # when every sample is either empty or reaches as far as the
+        # farthest, both halves would draw from the same range, so the draw
+        # skips the choice between them. that way a seed gives exactly the
+        # ints of a plain draw from 0 to the largest int
+        one_reach = bool((nonempty == largest + 1).all())
 
         def draw(rng: np.random.Generator) -> int:
-            if one_length or rng.random() < 0.5:
+            if one_reach or rng.random() < 0.5:
                 return int(rng.integers(0, largest + 1))
             return int(rng.integers(0, nonempty[rng.integers(len(nonempty))]))
 

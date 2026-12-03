@@ -20,7 +20,7 @@ def test_samples_of_one_length_get_the_ints_of_a_plain_draw() -> None:
         encoder_instructions(unit_ops=True),
         1,
         unit_ops=True,
-        seen_lengths=np.full(4, 8),
+        seen_reaches=np.full(4, 8),
     )
     # the int draw is the only maker of random ints that the spawner has
     draw = spawner.erc_generators[0]

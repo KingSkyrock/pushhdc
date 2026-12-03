@@ -4,7 +4,9 @@ An input holds an hv for each unit of each sample, shaped (samples, units,
 dimension), either as an array or as a `Lookup` that makes the hvs of the
 units only while a program reads them. Samples can have different numbers of
 units, and a program runs on all the samples of one length together, so the
-evaluator cuts its inputs into one part for each length.
+evaluator cuts its inputs into one part for each length. The units of a
+sample can also have connections, for example the bonds between the atoms of
+a molecule, and then each part also holds the fewest steps between its units.
 """
 
 from collections.abc import Sequence
@@ -20,10 +22,14 @@ class SameLength(NamedTuple):
     together. `places` gives the place of each sample in the `rows` that
     `by_length` got, and `inputs` holds their inputs cut to that length. a
     `Lookup` stays a `Lookup`, so the hvs of its units get made only while a
-    program reads them."""
+    program reads them. for samples whose units have connections, `steps`
+    holds the fewest steps from each of their units to each other unit (see
+    `fewest_steps`), shaped (samples, length, length), and it is none when
+    the units are in order."""
 
     places: np.ndarray
     inputs: "list[HyperVector | Lookup]"
+    steps: np.ndarray | None = None
 
 
 class Lookup:
@@ -104,11 +110,74 @@ def checked_lengths(
     return lengths
 
 
+def fewest_steps(edges: Sequence[Any], lengths: np.ndarray) -> list[np.ndarray]:
+    """for each sample, the fewest steps along its connections from each of
+    its units to each other unit, shaped (length, length), with -1 where a
+    unit cannot reach the other. `edges[i]` holds the connections of sample
+    i as pairs (a, b), each meaning that unit b is one step after unit a. it
+    first checks that the pairs fit the samples."""
+    if len(edges) != len(lengths):
+        raise ValueError(
+            f"edges must give the connections of each of the {len(lengths)} "
+            "samples in the inputs"
+        )
+    out = []
+    for given, length in zip(edges, lengths, strict=True):
+        pairs = np.asarray(given)
+        # a sample with no connections can give an empty list
+        if pairs.ndim == 1 and pairs.size == 0:
+            pairs = np.empty((0, 2), dtype=int)
+        if (
+            not np.issubdtype(pairs.dtype, np.integer)
+            or pairs.ndim != 2
+            or pairs.shape[1] != 2
+            or (pairs.size > 0 and (pairs.min() < 0 or pairs.max() >= length))
+        ):
+            raise ValueError(
+                "the edges of each sample must be pairs of its units, so each "
+                "must be a whole number from 0 to one less than its length"
+            )
+        connected = np.zeros((length, length), dtype=bool)
+        connected[pairs[:, 0], pairs[:, 1]] = True
+        # the fewest steps are at most one less than the length, so a small
+        # int type keeps the many copies of the evaluator small
+        steps = np.full(
+            (length, length), -1, np.int8 if length <= 128 else np.int16
+        )
+        # row a of `newest` marks the units first reached from unit a in the
+        # last step. one more step reaches the units right after them
+        reached = np.eye(length, dtype=bool)
+        newest = reached.copy()
+        step = 0
+        while newest.any():
+            steps[newest] = step
+            newest = (newest @ connected) & ~reached
+            reached |= newest
+            step += 1
+        out.append(steps)
+    return out
+
+
+def reaches(lengths: np.ndarray, steps: list[np.ndarray] | None) -> np.ndarray:
+    """how far each sample reaches, which is one more than the most steps from
+    one of its units to another that it can reach, or 0 for an empty sample.
+    a shift by this many steps or more gives only zeros. for units in order,
+    with no `steps`, a sample reaches as far as its length."""
+    if steps is None:
+        return lengths
+    return np.array([int(s.max()) + 1 if s.size else 0 for s in steps])
+
+
 def by_length(
-    inputs: Sequence[np.ndarray | Lookup], lengths: np.ndarray, rows: np.ndarray
+    inputs: Sequence[np.ndarray | Lookup],
+    lengths: np.ndarray,
+    rows: np.ndarray,
+    steps: list[np.ndarray] | None = None,
 ) -> list[SameLength]:
     """the samples in `rows` put together by length, with each of their inputs
-    cut to that length. an input that all samples share keeps its one row."""
+    cut to that length. an input that all samples share keeps its one row.
+    `steps` gives the fewest steps between the units of each sample, from
+    `fewest_steps`, or none for units in order."""
     out = []
     for length in np.unique(lengths[rows]):
         places = np.flatnonzero(lengths[rows] == length)
@@ -125,6 +194,9 @@ def by_length(
                     batch if isinstance(batch, Lookup) else HyperVector(batch)
                     for batch in cut
                 ],
+                None
+                if steps is None
+                else np.stack([steps[row] for row in rows[places]]),
             )
         )
     return out
