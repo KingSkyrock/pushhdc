@@ -157,13 +157,17 @@ class Evaluator:
             and any(_adds_units(steps[sample]) for sample in samples),
         )
 
-    def spawner(self) -> GeneSpawner:
-        """makes random genes that match this evaluator's inputs and ops."""
+    def spawner(self, *, inputs_as_one_op: bool = True) -> GeneSpawner:
+        """makes random genes that match this evaluator's inputs and ops. all
+        the inputs together come as often as one op, and
+        `inputs_as_one_op=False` makes each input come as often as one op, as
+        pyshgp does (see `encoder_spawner`)."""
         return encoder_spawner(
             self.instructions,
             self.arity,
             unit_ops=self.unit_ops,
             seen_reaches=self.seen_reaches,
+            inputs_as_one_op=inputs_as_one_op,
         )
 
     def encode(self, genome: Any) -> tuple[np.ndarray | None, int]:

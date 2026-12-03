@@ -1,13 +1,15 @@
 """The ops that an encoder program can use, what each op costs, how evolution
 makes random genes from them, and how a genome prints as a program."""
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
 from pushhdc.push_hdc import hdc_instruction_set
-from pushhdc.pyshgp.gp.genome import GeneSpawner, genome_to_code
+from pushhdc.pyshgp.gp.genome import GeneSpawner, GeneTypes, genome_to_code
 from pushhdc.pyshgp.push.instruction_set import InstructionSet
+from pushhdc.pyshgp.utils import DiscreteProbDistrib
 from pushhdc.units import unit_instructions
 
 # ops that only move data, leave units out or copy an hv have no cost.
@@ -55,9 +57,16 @@ def encoder_spawner(
     *,
     unit_ops: bool,
     seen_reaches: np.ndarray,
+    inputs_as_one_op: bool = True,
 ) -> GeneSpawner:
     """makes random genes from `instructions` for a program with `arity`
-    inputs. with `unit_ops`, the genes also hold random ints from 0 to
+    inputs. all the inputs together come as often as one op, so data with
+    many inputs still gets the ops that join them. `inputs_as_one_op=False`
+    makes each input come as often as one op, as pyshgp does. runs on data
+    with many inputs are then faster, but their programs rarely join the
+    inputs. with one input both give the same genes.
+
+    with `unit_ops`, the genes also hold random ints from 0 to
     `largest_int`. `seen_reaches` gives how far each sample that evolution
     sees reaches, which for units in order is its number of units."""
     if unit_ops:
@@ -84,20 +93,48 @@ def encoder_spawner(
                 return int(rng.integers(0, largest + 1))
             return int(rng.integers(0, nonempty[rng.integers(len(nonempty))]))
 
-        return GeneSpawner(
-            n_inputs=arity,
-            instruction_set=instructions,
-            literals=[],
-            erc_generators=[draw],
+        return _spawner(
+            instructions, arity, inputs_as_one_op, literals=[], ints=[draw]
         )
     # without unit ops, `hv_permute` is the only op that reads ints. a
     # literal 1 is enough, because a program that permutes several times adds
     # up its shifts and so can reach any shift
+    return _spawner(
+        instructions, arity, inputs_as_one_op, literals=[1], ints=[]
+    )
+
+
+# makes genes from the ops, the inputs, the `literals` and the int makers
+# `ints`. pyshgp picks the kind of each new gene by how many of that kind
+# there are, so each input would count as much as one op. with many inputs,
+# most new genes would then be inputs, and a program would rarely get the ops
+# that join them. so with `inputs_as_one_op`, all the inputs together count
+# as one op, and a new input gene then picks one of them evenly. the other
+# kinds keep pyshgp's weights and order, so with one input, or without
+# `inputs_as_one_op`, the genes are the ones that pyshgp would make
+def _spawner(
+    instructions: InstructionSet,
+    arity: int,
+    inputs_as_one_op: bool,
+    *,
+    literals: list[int],
+    ints: list[Callable[[np.random.Generator], int]],
+) -> GeneSpawner:
+    blocks = sum(op.code_blocks for op in instructions.values())
+    kinds = (
+        DiscreteProbDistrib()
+        .add(GeneTypes.INPUT, min(arity, 1) if inputs_as_one_op else arity)
+        .add(GeneTypes.INSTRUCTION, len(instructions))
+        .add(GeneTypes.CLOSE, blocks)
+        .add(GeneTypes.LITERAL, len(literals))
+        .add(GeneTypes.ERC, len(ints))
+    )
     return GeneSpawner(
         n_inputs=arity,
         instruction_set=instructions,
-        literals=[1],
-        erc_generators=[],
+        literals=literals,
+        erc_generators=ints,
+        distribution=kinds,
     )
 
 
