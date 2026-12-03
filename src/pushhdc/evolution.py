@@ -14,6 +14,7 @@ from pushhdc.fitness import (
     Fingerprints,
     Fitness,
     Kernels,
+    Progress,
     Scored,
     ScoredGenome,
 )
@@ -56,6 +57,7 @@ def evolve(
     simplification_steps: int = 200,
     finalist_window: float = 0.02,
     niche_similarity: float | None = 0.8,
+    progress: Progress | None = None,
 ) -> Result:
     """evolves genomes toward higher accuracy and then lower cost, and gives
     back the best genome with the finalists for `choose`.
@@ -83,8 +85,18 @@ def evolve(
     `evaluate` runs in worker processes, so Python has to be able to copy it
     to them, which works for a function or object defined at the top level
     of a module.
+
+    `progress`, when given, gets called with "evolving" and the number of
+    generations done out of `generations` before the first generation and
+    after each one, and then with "simplifying" before the final
+    simplification.
     """
     rng = np.random.default_rng(seed)
+
+    def report(stage: str, done: int = 0, total: int = 0) -> None:
+        if progress is not None:
+            progress(stage, done, total)
+
     umad = get_variation_operator("umad")
     alternation = Alternation()
 
@@ -121,14 +133,18 @@ def evolve(
                 for genome, fitness in zip(genomes, score(genomes), strict=True)
             ]
 
+        report("evolving", 0, generations)
         ranked = ranker.rank(scored(population))
         history = [ranked[0].fitness]
-        for _ in range(generations):
+        for generation in range(generations):
             children = [
                 make_child(ranked) for _ in range(population_size - elites)
             ]
             ranked = ranker.rank(ranked[:elites] + scored(children))
             history.append(ranked[0].fitness)
+            report("evolving", generation + 1, generations)
+
+        report("simplifying")
 
         # a deletion that keeps the fingerprint gets the saved accuracy and
         # skips the full run

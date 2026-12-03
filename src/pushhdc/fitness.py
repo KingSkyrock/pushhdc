@@ -35,6 +35,11 @@ type Evaluate = Callable[[Any], Fitness]
 # genomes with their fitness, for example one generation ranked best first
 type Scored = list[ScoredGenome]
 
+# tells a caller how far a long run has come, as the name of the stage it is
+# in and how many of that stage's `total` parts are done. a `total` of 0 means
+# that the stage has no parts to count, so the call only announces it
+type Progress = Callable[[str, int, int], None]
+
 
 class Probe(NamedTuple):
     """what a cheap run on a few samples tells about a genome. genomes that

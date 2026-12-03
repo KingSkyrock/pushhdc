@@ -12,7 +12,7 @@ from pushhdc.evolution import (
     _tournament,
     evolve,
 )
-from pushhdc.fitness import Evaluate, Fitness, Probe, ScoredGenome
+from pushhdc.fitness import Evaluate, Fitness, Probe, Progress, ScoredGenome
 from pushhdc.pyshgp.gp.genome import GeneSpawner
 from pushhdc.pyshgp.push.atoms import InstructionMeta
 from pushhdc.pyshgp.push.instruction_set import InstructionSet
@@ -359,6 +359,44 @@ def test_clearing_runs_only_when_it_is_on() -> None:
     off = run(ToyWithKernels())
     assert on != off
     assert off == run(toy_fitness)
+
+
+def test_progress_counts_each_generation_and_then_announces_simplifying() -> (
+    None
+):
+    """`progress` hears the generations done out of all of them, from 0 to
+    the last, and then that simplification has started.
+
+    fails if a generation goes unreported, which leaves a progress bar stuck,
+    or if `progress` changes the result of the run.
+    """
+    calls: list[tuple[str, int, int]] = []
+    spawner = GeneSpawner(
+        n_inputs=1,
+        instruction_set=InstructionSet().register_core_by_stack({"int"}),
+        literals=[1, 2],
+        erc_generators=[],
+    )
+
+    def evolved(progress: Progress | None) -> Result:
+        return evolve(
+            spawner,
+            toy_fitness,
+            seed=0,
+            population_size=20,
+            generations=5,
+            initial_genome_size=(5, 15),
+            niche_similarity=None,
+            simplification_steps=0,
+            progress=progress,
+        )
+
+    result = evolved(lambda *call: calls.append(call))
+    assert calls == [
+        *[("evolving", done, 5) for done in range(6)],
+        ("simplifying", 0, 0),
+    ]
+    assert result == evolved(None)
 
 
 def test_clearing_without_a_kernel_warns() -> None:
