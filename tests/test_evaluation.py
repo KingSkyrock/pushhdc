@@ -26,24 +26,39 @@ def test_encoding_permutes_each_hv_and_bundles_units() -> None:
     assert cost == 1
 
 
-def test_each_sample_is_scored_without_its_own_fold() -> None:
+@pytest.mark.parametrize(
+    ("balanced_accuracy", "expected"), [(False, 8 / 9), (True, 2 / 3)]
+)
+def test_each_sample_is_scored_without_its_own_fold(
+    balanced_accuracy: bool, expected: float
+) -> None:
     """accuracy covers every sample, each guessed by prototypes built from the
-    other folds.
+    other folds. with `balanced_accuracy`, the guesses of every fold together
+    give the mean over classes of the share of each class guessed right.
 
     fails if a fold's own samples end up in its prototypes, if some samples
     never get scored, or if guesses are class positions instead of the labels
-    themselves.
+    themselves. with `balanced_accuracy`, it also fails if the evaluator
+    ignores the flag, if it averages the balanced accuracy of each fold, which
+    scores folds without the rare class too high, or if guesses get matched
+    to the wrong samples.
     """
     classes = np.random.default_rng(0).choice([-1.0, 1.0], size=(3, 64))
     # the only class 9 sample cannot be guessed right, since its class is
     # missing from the other folds. with folds of 3, the other folds always
-    # still have some 5s and 7s, so everything else gets guessed right
+    # still have some 5s and 7s, so everything else gets guessed right. so
+    # classes 5 and 7 score 1 and class 9 scores 0
     labels = np.array([5, 5, 5, 5, 7, 7, 7, 7, 9])
     samples = classes[[0, 0, 0, 0, 1, 1, 1, 1, 2]]
     evaluator = Evaluator(
-        [samples[:, None, :]], labels, np.arange(9), folds=3, seed=0
+        [samples[:, None, :]],
+        labels,
+        np.arange(9),
+        folds=3,
+        seed=0,
+        balanced_accuracy=balanced_accuracy,
     )
-    assert evaluator(genome("input_0")).accuracy == pytest.approx(8 / 9)
+    assert evaluator(genome("input_0")).accuracy == pytest.approx(expected)
 
 
 def test_folds_keep_the_samples_of_each_source_together() -> None:
@@ -201,3 +216,23 @@ def test_a_class_whose_train_hvs_are_all_zero_can_be_guessed() -> None:
     labels = np.array([0, 0, 1, 1, 0, 1])
     accuracy = centroid_accuracy(hvs, labels, np.arange(4), np.array([4, 5]))
     assert accuracy == 1.0
+
+
+def test_balanced_accuracy_counts_only_the_classes_of_the_truth() -> None:
+    """balanced accuracy is the mean over the classes of the test samples of
+    the share of each class guessed right. a class that only train has does
+    not count, even when a guess lands on it. without `balanced`, accuracy
+    stays the share of all samples guessed right.
+
+    fails if balanced accuracy is the share of all samples guessed right, if
+    it also counts the classes of train or of the guesses, or if accuracy is
+    balanced without asking for it.
+    """
+    # train holds one sample of each of classes 0, 1 and 2. the guesses for
+    # test are 0, 0, 2 and 0, so class 0 gets 2 of 3 right and class 1 none
+    hvs = np.eye(3)[[0, 1, 2, 0, 0, 2, 0]]
+    labels = np.array([0, 1, 2, 0, 0, 0, 1])
+    train, test = np.arange(3), np.arange(3, 7)
+    assert centroid_accuracy(hvs, labels, train, test) == 0.5
+    balanced = centroid_accuracy(hvs, labels, train, test, balanced=True)
+    assert balanced == pytest.approx(1 / 3)

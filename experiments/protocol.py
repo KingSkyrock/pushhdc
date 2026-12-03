@@ -22,7 +22,7 @@ import numpy as np
 
 from pushhdc.choice import choose, tune_ints
 from pushhdc.encoder_ops import program_text
-from pushhdc.evaluation import Evaluator, centroid_accuracy
+from pushhdc.evaluation import Evaluator, accuracy_of, centroid_accuracy
 from pushhdc.evolution import evolve
 from pushhdc.inputs import Lookup
 
@@ -36,19 +36,28 @@ RESULTS = Path(__file__).parents[1] / "results"
 def nyshd_split(count: int) -> tuple[np.ndarray, np.ndarray]:
     """train and test indices. this is the split in NysHD's code (Zhao et
     al., AAAI 2025), so the test samples are the same as theirs."""
+    train, test = nyshd_order(count)
+    return np.sort(train), np.sort(test)
+
+
+def nyshd_order(count: int) -> tuple[np.ndarray, np.ndarray]:
+    """the train and test indices of `nyshd_split`, in the order that NysHD's
+    code holds the samples."""
     # matches scikit-learn's `train_test_split(test_size=0.2, random_state=42)`
     # so `evolve.py` does not need scikit-learn
     shuffled = np.random.RandomState(42).permutation(count)
     test_count = math.ceil(0.2 * count)
-    return np.sort(shuffled[test_count:]), np.sort(shuffled[:test_count])
+    return shuffled[test_count:], shuffled[:test_count]
 
 
 class Accuracy(NamedTuple):
     """the mean accuracy of an encoder over the report codebooks, in
-    cross-validation on train and on test."""
+    cross-validation on train and on test, and on test with the classifier
+    that NysHD's code trains when the report asks for it."""
 
     cross_validated: float
     test: float
+    test_retrained: float | None = None
 
 
 @dataclass(frozen=True)
@@ -56,27 +65,41 @@ class Report:
     """the encoder that `evolve_and_report` gives back, with its cost, the
     number of finalists it was chosen from and its accuracy. with unit ops,
     `before_tuning` is the accuracy of the chosen encoder before its ints got
-    tuned. it prints as the lines that the experiments print."""
+    tuned. with `balanced`, every accuracy in it is balanced accuracy (see
+    `Evaluator`). it prints as the lines that the experiments print."""
 
     program: str
     cost: float
     finalists: int
     accuracy: Accuracy
     before_tuning: Accuracy | None
+    balanced: bool = False
 
     def __str__(self) -> str:
+        name = "balanced accuracy" if self.balanced else "accuracy"
         lines = [
             self.program,
             f"cost {self.cost}, chosen from {self.finalists} finalists",
-            f"cross-validated accuracy {self.accuracy.cross_validated:.3f}",
-            f"test accuracy {self.accuracy.test:.3f}",
+            f"cross-validated {name} {self.accuracy.cross_validated:.3f}",
+            f"test {name} {self.accuracy.test:.3f}",
         ]
-        if self.before_tuning is not None:
+        if self.accuracy.test_retrained is not None:
             lines.append(
-                f"before tuning ints: cross-validated accuracy "
-                f"{self.before_tuning.cross_validated:.3f}, "
-                f"test accuracy {self.before_tuning.test:.3f}"
+                f"test {name} with NysHD's classifier "
+                f"{self.accuracy.test_retrained:.3f}"
             )
+        if self.before_tuning is not None:
+            before = (
+                f"before tuning ints: cross-validated {name} "
+                f"{self.before_tuning.cross_validated:.3f}, "
+                f"test {name} {self.before_tuning.test:.3f}"
+            )
+            if self.before_tuning.test_retrained is not None:
+                before += (
+                    f", with NysHD's classifier "
+                    f"{self.before_tuning.test_retrained:.3f}"
+                )
+            lines.append(before)
         return "\n".join(lines)
 
 
@@ -90,7 +113,10 @@ def evolve_and_report(
     unit_ops: bool = False,
     lengths: Sequence[int] | None = None,
     sources: Sequence[Any] | np.ndarray | None = None,
+    edges: Sequence[Any] | None = None,
+    learning_rate: float | None = None,
     workers: int | None = None,
+    balanced_accuracy: bool = False,
 ) -> Report:
     """runs the shared protocol on one dataset and gives back what it found.
     it evolves an encoder on codebook `seed`, chooses one of the finalists on
@@ -100,8 +126,13 @@ def evolve_and_report(
     and with `unit_ops` also the accuracy from before the tuning.
 
     `inputs(codebook)` makes the inputs of every sample from the hvs of that
-    codebook, and each `Evaluator` also gets `unit_ops`, `lengths` and
-    `sources`. scoring runs in `workers` processes, or in one for each CPU.
+    codebook, and each `Evaluator` also gets `unit_ops`, `lengths`, `sources`
+    and `edges`. with `learning_rate`, the report also gives the test
+    accuracy with the classifier that NysHD's code trains, at that learning
+    rate, so the encoder can be compared with NysHD on either classifier.
+    scoring runs in `workers` processes, or in one for each CPU. with
+    `balanced_accuracy`, evolution, the choice, the tuning and the report all
+    use balanced accuracy (see `Evaluator`).
     """
 
     # the number of a codebook also seeds its folds, because a program can
@@ -115,6 +146,8 @@ def evolve_and_report(
             unit_ops=unit_ops,
             lengths=lengths,
             sources=sources,
+            edges=edges,
+            balanced_accuracy=balanced_accuracy,
         )
 
     # `choose` and `tune_ints` score on the same new codebooks
@@ -150,6 +183,7 @@ def evolve_and_report(
         labels,
         train,
         test,
+        learning_rate,
     )
     return Report(
         program=program_text(genome),
@@ -157,6 +191,7 @@ def evolve_and_report(
         finalists=len(result.finalists),
         accuracy=reported[0],
         before_tuning=reported[1] if unit_ops else None,
+        balanced=balanced_accuracy,
     )
 
 
@@ -188,19 +223,88 @@ def _report_accuracies(
     labels: np.ndarray,
     train: np.ndarray,
     test: np.ndarray,
+    learning_rate: float | None,
 ) -> list[Accuracy]:
     cross_validated = np.zeros(len(genomes))
     tested = np.zeros(len(genomes))
+    retrained = np.zeros(len(genomes))
     for codebook in REPORT_CODEBOOKS:
         report_evaluator = evaluator(codebook)
+        # test gets scored the same way as cross-validation
+        balanced = report_evaluator.balanced_accuracy
         for i, genome in enumerate(genomes):
             cross_validated[i] += report_evaluator(genome).accuracy
             hvs, _ = report_evaluator.encode(genome)
             assert hvs is not None
-            tested[i] += centroid_accuracy(hvs, labels, train, test)
-    cross_validated /= len(REPORT_CODEBOOKS)
-    tested /= len(REPORT_CODEBOOKS)
+            tested[i] += centroid_accuracy(
+                hvs, labels, train, test, balanced=balanced
+            )
+            if learning_rate is not None:
+                retrained[i] += retrained_accuracy(
+                    hvs,
+                    labels,
+                    train,
+                    test,
+                    np.random.default_rng(codebook),
+                    learning_rate=learning_rate,
+                    balanced=balanced,
+                )
+    count = len(REPORT_CODEBOOKS)
     return [
-        Accuracy(float(mean_cv), float(mean_test))
-        for mean_cv, mean_test in zip(cross_validated, tested, strict=True)
+        Accuracy(
+            float(cross_validated[i] / count),
+            float(tested[i] / count),
+            None if learning_rate is None else float(retrained[i] / count),
+        )
+        for i in range(len(genomes))
     ]
+
+
+def retrained_accuracy(
+    hvs: np.ndarray,
+    labels: np.ndarray,
+    train: np.ndarray,
+    test: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    learning_rate: float,
+    epochs: int = 20,
+    balanced: bool = False,
+) -> float:
+    """the test accuracy of the classifier that NysHD's code trains on its
+    hvs, as `train` and `test` in their `NysHD_train.py` do it. it starts
+    with an hv of zeros for each class and goes over the train samples in a
+    new random order on each of `epochs` passes. each sample gets added to its
+    own class and taken away from the class it looks most like, each time
+    scaled by how unlike that class it is, so the two cancel when the sample
+    already looks most like its own class. with `balanced`, it is the
+    balanced accuracy of its guesses (see `accuracy_of`)."""
+    # their hvs carry a constant scale that `encode` leaves out. each class
+    # is a sum of scaled samples, so the scale changes no cosine and no guess
+    data = hvs.astype(np.float64)
+    classes = np.zeros((int(labels.max()) + 1, data.shape[1]))
+    order = np.asarray(train)
+    for _ in range(epochs):
+        order = order[rng.permutation(len(order))]
+        for sample in order:
+            similarities = _cosines(data[sample : sample + 1], classes)[0]
+            guess = int(np.argmax(similarities))
+            label = labels[sample]
+            classes[label] += (
+                learning_rate * (1 - similarities[label]) * data[sample]
+            )
+            classes[guess] -= (
+                learning_rate * (1 - similarities[guess]) * data[sample]
+            )
+    guesses = np.argmax(_cosines(data[test], classes), axis=1)
+    return accuracy_of(guesses, labels[test], balanced=balanced)
+
+
+# the cosine of each row of `a` with each row of `b`, which is 0 with a row of
+# zeros, as scikit-learn's `cosine_similarity` gives it in their code
+def _cosines(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    def unit(rows: np.ndarray) -> np.ndarray:
+        norms = np.linalg.norm(rows, axis=1, keepdims=True)
+        return rows / np.where(norms == 0, 1, norms)
+
+    return np.asarray(unit(a) @ unit(b).T)

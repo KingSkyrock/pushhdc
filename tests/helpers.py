@@ -46,6 +46,7 @@ def evaluator_on(
     *inputs: np.ndarray | Lookup,
     unit_ops: bool = False,
     lengths: np.ndarray | None = None,
+    edges: list[Any] | None = None,
 ) -> Evaluator:
     samples = np.arange(len(inputs[0]))
     labels = np.zeros(len(samples))
@@ -57,6 +58,7 @@ def evaluator_on(
         seed=0,
         unit_ops=unit_ops,
         lengths=lengths,
+        edges=edges,
     )
 
 

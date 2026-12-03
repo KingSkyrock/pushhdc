@@ -45,7 +45,7 @@ def test_replay_gives_the_same_hv_and_cost_as_a_full_run() -> None:
         instructions,
         len(inputs),
         unit_ops=True,
-        seen_lengths=np.full(len(inputs[0]), inputs[0].shape[1]),
+        seen_reaches=np.full(len(inputs[0]), inputs[0].shape[1]),
     )
     for _ in range(200):
         genome = program(spawner.spawn_genome((10, 50), rng=rng), arity=2)

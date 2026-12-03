@@ -1,4 +1,4 @@
-"""Baselines for TUDataset COX2 graph classification with Perceptron tuning, cost & op counts.
+"""Baselines for TUDataset COX2 graph classification with Perceptron tuning & op counts.
 
 Run with:
 `uv run --with torch-hd --with scikit-learn python -m experiments.cox2.baselines`
@@ -13,7 +13,8 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from torchhd.models import Centroid
 
-from experiments.cox2.dataset import Graph, load, split
+from experiments.cox2.dataset import Graph, load
+from experiments.protocol import nyshd_split
 
 DIMENSIONS = (256, 1024, 4096)
 SEEDS = range(5)
@@ -71,11 +72,10 @@ def graph_summary_features(graphs: list[Graph]) -> np.ndarray:
 
 
 def _node_hvs(
-    g: Graph, proj: torch.Tensor, device: torch.device, ops: OpCounter
+    g: Graph, proj: torch.Tensor, device: torch.device
 ) -> torch.Tensor:
     x = torch.from_numpy(g.node_features).to(device=device, dtype=torch.float32)
     h = torch.tanh(x @ proj)
-    ops.bundles += max(0, len(g.node_features) - 1)
     return torchhd.hard_quantize(h)
 
 
@@ -85,21 +85,20 @@ def encode_node_bundle(
     seed: int,
     device: torch.device,
     ops: OpCounter,
-) -> tuple[torch.Tensor, int]:
+) -> torch.Tensor:
     gen = torch.Generator(device=device).manual_seed(seed)
     in_dim = graphs[0].node_features.shape[1]
     proj = torch.randn((in_dim, dim), generator=gen, device=device)
     out = []
     for g in graphs:
-        nodes = _node_hvs(g, proj, device, ops)
+        nodes = _node_hvs(g, proj, device)
         if len(nodes) == 0:
             out.append(torch.zeros(dim, device=device))
             continue
         hv = torchhd.multiset(nodes)
         ops.bundles += max(0, len(nodes) - 1)
         out.append(torchhd.hard_quantize(hv))
-    # Equivalent Push program instruction cost: 0 HV bind/permute/bundle instructions
-    return torch.stack(out), 0
+    return torch.stack(out)
 
 
 def encode_neighbor_graph(
@@ -108,7 +107,7 @@ def encode_neighbor_graph(
     seed: int,
     device: torch.device,
     ops: OpCounter,
-) -> tuple[torch.Tensor, int]:
+) -> torch.Tensor:
     gen = torch.Generator(device=device).manual_seed(seed)
     in_dim = graphs[0].node_features.shape[1]
     proj = torch.randn((in_dim, dim), generator=gen, device=device)
@@ -116,7 +115,7 @@ def encode_neighbor_graph(
 
     out = []
     for g in graphs:
-        nodes = _node_hvs(g, proj, device, ops)
+        nodes = _node_hvs(g, proj, device)
         n = len(nodes)
         if n == 0:
             out.append(torch.zeros(dim, device=device))
@@ -147,8 +146,7 @@ def encode_neighbor_graph(
             acc = acc + norm_agg
             ops.bundles += 1
         out.append(torchhd.hard_quantize(acc))
-    # Equivalent Push program instruction cost: 2 HV instructions (1 bind + 1 bundle)
-    return torch.stack(out), 2
+    return torch.stack(out)
 
 
 def fit_eval_centroid(
@@ -188,18 +186,19 @@ def fit_eval_centroid(
 
 def main() -> None:
     raw_graphs, labels = load()
-    train, val, test = split(labels, seed=0)
-    seen = np.concatenate([train, val])
+    # NysHD's split, so these rows test on the same graphs as NysHD and the
+    # evolved encoders of experiments.graphs
+    seen, test = nyshd_split(len(labels))
     graphs = _standardize_features(raw_graphs, seen)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    def row(name: str, vals: list[float], cost: int | None = None) -> None:
-        cost_str = f"{cost:>6}" if cost is not None else f"{'-':>6}"
-        print(f"{name:26}{cost_str}" + "".join(f"{v:8.3f}" for v in vals))
+    def row(name: str, vals: list[float]) -> None:
+        print(f"{name:32}" + "".join(f"{v:8.3f}" for v in vals))
 
-    print(f"{'model':26}{'cost':>6}{'acc':>8}")
-    _, counts = np.unique(labels[test], return_counts=True)
-    row("majority class", [float(counts.max() / len(test))])
+    print(f"{'model':32}{'acc':>8}")
+    # the most common class in train, since a classifier cannot see test
+    counts = np.bincount(labels[seen])
+    row("majority class", [float((labels[test] == counts.argmax()).mean())])
 
     x_tab = graph_summary_features(graphs)
     for name, clf in [
@@ -213,7 +212,7 @@ def main() -> None:
         row(name, [float(clf.score(x_tab[test], labels[test]))])
 
     print(
-        f"\n{'torchhd (+perc), by dim':26}{'cost':>6}"
+        f"\n{'torchhd (+perc), by dim':32}"
         + "".join(f"{d:8}" for d in DIMENSIONS)
     )
     encoders = [
@@ -223,18 +222,17 @@ def main() -> None:
     for name, fn in encoders:
         accs = []
         op_totals = []
-        cost = 0
         for dim in DIMENSIONS:
             seed_scores = []
             dim_ops = []
             for s in SEEDS:
                 ops = OpCounter()
-                hvs, cost = fn(graphs, dim, s, device, ops)
+                hvs = fn(graphs, dim, s, device, ops)
                 seed_scores.append(fit_eval_centroid(hvs, labels, seen, test))
                 dim_ops.append(ops.total)
             accs.append(float(np.mean(seed_scores)))
             op_totals.append(int(np.mean(dim_ops)))
-        row(name, accs, cost=cost)
+        row(name, accs)
         print(
             f"{'  avg hv ops (bind+bundle+perm)':32}"
             + "".join(f"{o:8}" for o in op_totals)

@@ -10,7 +10,7 @@ run on each batch, except that ops whose result never reaches the output are
 skipped.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -83,9 +83,15 @@ def record_ops(
 
 
 def replay(
-    recording: Recording, inputs: Sequence[HyperVector | Lookup]
+    recording: Recording,
+    inputs: Sequence[HyperVector | Lookup],
+    swaps: Mapping[Callable[..., Any], Callable[..., Any]] | None = None,
 ) -> HyperVector:
-    """the hv that the recorded program leaves for `inputs`."""
+    """the hv that the recorded program leaves for `inputs`. `swaps` maps the
+    function of an op to a function to run in its place, which lets the
+    evaluator give an op what it needs to know about these samples, for
+    example the connections between their units."""
+    swaps = swaps or {}
     # the results of each step are kept until the last read, so no hv stays
     # in memory longer than it must
     results: dict[Step, tuple[HyperVector, ...]] = {}
@@ -110,7 +116,7 @@ def replay(
     # in this order
     for step in recording.steps:
         args = [read(a) if isinstance(a, StandIn) else a for a in step.args]
-        results[step] = step.f(*args)
+        results[step] = swaps.get(step.f, step.f)(*args)
         reads_left[step] = step.reads
     return read(recording.output)
 
