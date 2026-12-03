@@ -2,7 +2,8 @@
 test accuracy.
 
 Run with `uv run python -m experiments.graphs.evolve mutag`, or `nci1`,
-`enzymes`, `bzr` or `cox2` in place of `mutag`.
+`enzymes`, `bzr` or `cox2` in place of `mutag`. On the datasets in
+`BALANCED`, evolution and the report use balanced accuracy.
 """
 
 import sys
@@ -11,6 +12,7 @@ from collections.abc import Callable
 import numpy as np
 
 from experiments.graphs.datasets import (
+    BALANCED,
     LEARNING_RATE,
     Graphs,
     load,
@@ -76,6 +78,7 @@ def main(name: str) -> None:
             lengths=[len(nodes) for nodes in graphs.nodes],
             edges=graphs.edges,
             learning_rate=LEARNING_RATE,
+            balanced_accuracy=name in BALANCED,
         )
     )
 

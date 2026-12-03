@@ -40,6 +40,11 @@ SIZES = {"mutag": 188, "nci1": 4110, "enzymes": 600, "bzr": 405, "cox2": 467}
 # in place of the node labels whenever a dataset has them, so the encoders
 # of these datasets read the numbers and not the labels
 WITH_NUMBERS = {"enzymes", "bzr", "cox2"}
+# the datasets whose encoders are scored by balanced accuracy (see
+# `Evaluator`). on these, guessing the most common class does as well in
+# cross-validation on train as every baseline encoder, so plain accuracy
+# cannot tell a real encoder from one that guesses that class for every graph
+BALANCED = {"bzr", "cox2"}
 # each number of a node becomes one of this many levels
 LEVELS = 100
 # the learning rate of the classifier in NysHD's code, which is the same for

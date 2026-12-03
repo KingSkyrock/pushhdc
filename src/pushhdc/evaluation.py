@@ -61,6 +61,14 @@ class Evaluator:
     with prototypes built from the other parts, so every sample counts toward
     accuracy and none is judged by a prototype that it helped build.
 
+    with `balanced_accuracy`, the accuracy is balanced accuracy, the mean over
+    the classes of the share of each class guessed right. a program that
+    guesses the same class for every sample then scores 1 / classes, however
+    common that class is. it suits data where one class is so common that
+    guessing it scores as high as real encoders do, because with plain
+    accuracy, evolution would then favor programs that guess that class for
+    almost every sample.
+
     `sources` gives the source of each sample, the test samples included, for
     example the person that a recording came from. each part then holds all
     the samples of its sources. samples from one source are often more alike
@@ -111,8 +119,10 @@ class Evaluator:
         lengths: Sequence[int] | np.ndarray | None = None,
         sources: Sequence[Any] | np.ndarray | None = None,
         edges: Sequence[Any] | None = None,
+        balanced_accuracy: bool = False,
     ) -> None:
         self.arity = len(inputs)
+        self.balanced_accuracy = balanced_accuracy
         lengths = checked_lengths(inputs, lengths)
         if edges is not None and not unit_ops:
             raise ValueError("edges need unit_ops, the ops that read them")
@@ -264,6 +274,18 @@ class Evaluator:
         # hvs that are all zero contain no information
         if hvs is None or not hvs.any():
             return Fitness(accuracy=0.0, cost=cost)
+        if self.balanced_accuracy:
+            # a fold can hold few or no samples of some class, and a program
+            # that guesses one class then scores high on that fold. so the
+            # guesses of all folds get scored together, not fold by fold
+            guesses = np.empty_like(self.seen_labels)
+            for train, held_out in self.splits:
+                guesses[held_out] = centroid_guesses(
+                    hvs, self.seen_labels, train, held_out
+                )
+            return Fitness(
+                accuracy_of(guesses, self.seen_labels, balanced=True), cost
+            )
         accuracies = [
             centroid_accuracy(hvs, self.seen_labels, train, held_out)
             for train, held_out in self.splits
@@ -274,10 +296,28 @@ class Evaluator:
 
 
 def centroid_accuracy(
-    hvs: np.ndarray, labels: np.ndarray, train: np.ndarray, test: np.ndarray
+    hvs: np.ndarray,
+    labels: np.ndarray,
+    train: np.ndarray,
+    test: np.ndarray,
+    *,
+    balanced: bool = False,
 ) -> float:
     """accuracy on `test` of a nearest-centroid classifier, which has nothing
-    to tune. each class's prototype is the sum of its `train` hvs, and a
+    to tune (see `centroid_guesses`). with `balanced`, it is balanced accuracy
+    (see `accuracy_of`)."""
+    return accuracy_of(
+        centroid_guesses(hvs, labels, train, test),
+        labels[test],
+        balanced=balanced,
+    )
+
+
+def centroid_guesses(
+    hvs: np.ndarray, labels: np.ndarray, train: np.ndarray, test: np.ndarray
+) -> np.ndarray:
+    """the class that a nearest-centroid classifier guesses for each sample of
+    `test`. each class's prototype is the sum of its `train` hvs, and a
     sample goes to the most similar prototype by cosine similarity."""
     classes = np.unique(labels[train])
     prototypes = np.stack(
@@ -289,8 +329,22 @@ def centroid_accuracy(
     # prototype stays zero and every sample is 0 similar to it
     norms = np.linalg.norm(prototypes, axis=1, keepdims=True)
     prototypes /= np.where(norms == 0, 1, norms)
-    guesses = classes[(hvs[test] @ prototypes.T).argmax(axis=1)]
-    return float((guesses == labels[test]).mean())
+    return np.asarray(classes[(hvs[test] @ prototypes.T).argmax(axis=1)])
+
+
+def accuracy_of(
+    guesses: np.ndarray, truth: np.ndarray, *, balanced: bool = False
+) -> float:
+    """the share of `guesses` that match `truth`. with `balanced`, it is the
+    mean over the classes in `truth` of the share of each class guessed
+    right, so every class counts the same however many samples it has, and
+    guessing the same class for every sample scores 1 / classes."""
+    right = guesses == truth
+    if not balanced:
+        return float(right.mean())
+    return float(
+        np.mean([right[truth == label].mean() for label in np.unique(truth)])
+    )
 
 
 # k-fold splits of `samples` for cross-validation, each a pair of train and

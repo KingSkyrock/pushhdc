@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 from scipy.sparse import csr_matrix, vstack
 
-from pushhdc.evaluation import centroid_accuracy
+from pushhdc.evaluation import accuracy_of, centroid_guesses
 
 type KernelFunction = Callable[[np.ndarray, np.ndarray], np.ndarray]
 # (k, g, apart). the gappy pair kernel counts pairs of k-mers up to g letters
@@ -152,12 +152,16 @@ def cross_validated(
     labels: np.ndarray,
     train: np.ndarray,
     dimension: int,
+    *,
+    balanced: bool = False,
 ) -> float:
     """mean accuracy over folds of `train`, with landmarks from the other
     folds. each fold uses the same seed for every kernel, so the kernels get
-    the same landmarks and projection."""
+    the same landmarks and projection. with `balanced`, it is the balanced
+    accuracy of the guesses of all folds together, as `Evaluator` scores
+    it."""
     order = np.random.RandomState(0).permutation(len(train))
-    accuracies = []
+    guesses, truths = [], []
     for fold, held_out in enumerate(np.array_split(order, 5)):
         inner = np.setdiff1d(order, held_out)
         rng = np.random.default_rng(100 + fold)
@@ -172,11 +176,19 @@ def cross_validated(
             rng,
         )
         seen = np.arange(len(inner))
-        accuracies.append(
-            centroid_accuracy(
+        guesses.append(
+            centroid_guesses(
                 hvs, labels[rows], seen, np.arange(len(inner), len(rows))
             )
         )
+        truths.append(labels[train[held_out]])
+    if balanced:
+        return accuracy_of(
+            np.concatenate(guesses), np.concatenate(truths), balanced=True
+        )
+    accuracies = [
+        accuracy_of(g, t) for g, t in zip(guesses, truths, strict=True)
+    ]
     return float(np.mean(accuracies))
 
 
@@ -185,11 +197,14 @@ def with_chosen_setting[S](
     labels: np.ndarray,
     train: np.ndarray,
     test: np.ndarray | None = None,
+    *,
+    balanced: bool = False,
 ) -> tuple[Encoder, Callable[[int], S]]:
     """the NysHD encoder, and the kernel setting that it uses at each
     dimension. the setting is the one with the best accuracy in
-    cross-validation on `train`. the encoder makes hvs as `encode_split`
-    does, and `test` is every sample not in `train` unless it is given."""
+    cross-validation on `train`, or the best balanced accuracy with
+    `balanced`. the encoder makes hvs as `encode_split` does, and `test` is
+    every sample not in `train` unless it is given."""
     if test is None:
         test = np.setdiff1d(np.arange(len(labels)), train)
 
@@ -197,7 +212,9 @@ def with_chosen_setting[S](
     def setting(dimension: int) -> S:
         return max(
             kernels,
-            key=lambda s: cross_validated(kernels[s], labels, train, dimension),
+            key=lambda s: cross_validated(
+                kernels[s], labels, train, dimension, balanced=balanced
+            ),
         )
 
     def encoder(dimension: int, rng: np.random.Generator) -> np.ndarray:

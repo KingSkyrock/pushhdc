@@ -2,7 +2,9 @@
 
 Run with `uv run --with grakel python -m experiments.graphs.baselines mutag`,
 or `nci1`, `enzymes`, `bzr` or `cox2` in place of `mutag`. The NysHD rows
-need grakel, which has the graph kernels that NysHD's code uses.
+need grakel, which has the graph kernels that NysHD's code uses. On the
+datasets in `BALANCED`, every row gives balanced accuracy, and NysHD picks its
+setting by balanced accuracy too.
 """
 
 import sys
@@ -16,6 +18,7 @@ import numpy as np
 
 from experiments import nyshd
 from experiments.graphs.datasets import (
+    BALANCED,
     LEARNING_RATE,
     Graphs,
     load,
@@ -23,7 +26,7 @@ from experiments.graphs.datasets import (
     number_hvs,
 )
 from experiments.protocol import nyshd_order, retrained_accuracy
-from pushhdc.evaluation import centroid_accuracy
+from pushhdc.evaluation import accuracy_of, centroid_accuracy
 
 # a function that takes the hvs of every sample and a random generator, and
 # gives the test accuracy of a classifier trained on them
@@ -177,6 +180,7 @@ def main(name: str) -> None:
     # split is not needed. their code holds train and test in the order of
     # their split, and that order changes what grakel gives
     train, test = nyshd_order(len(labels))
+    balanced = name in BALANCED
 
     def row(label: str, accuracies: list[float]) -> None:
         print(f"{label:40}" + "".join(f"{a:8.3f}" for a in accuracies))
@@ -185,16 +189,26 @@ def main(name: str) -> None:
     # nearest centroids as evolution, and the NysHD rows also come with the
     # classifier that their code trains
     def centroid(hvs: np.ndarray, _rng: np.random.Generator) -> float:
-        return centroid_accuracy(hvs, labels, train, test)
+        return centroid_accuracy(hvs, labels, train, test, balanced=balanced)
 
     def retrained(hvs: np.ndarray, rng: np.random.Generator) -> float:
         return retrained_accuracy(
-            hvs, labels, train, test, rng, learning_rate=LEARNING_RATE
+            hvs,
+            labels,
+            train,
+            test,
+            rng,
+            learning_rate=LEARNING_RATE,
+            balanced=balanced,
         )
 
-    print(f"{name}, test accuracy")
+    print(f"{name}, test {'balanced accuracy' if balanced else 'accuracy'}")
     counts = np.bincount(labels[train])
-    row("most common class", [float((labels[test] == counts.argmax()).mean())])
+    most_common = np.full(len(test), counts.argmax())
+    row(
+        "most common class",
+        [accuracy_of(most_common, labels[test], balanced=balanced)],
+    )
 
     # each seed draws different hvs, so hdc rows average over seeds
     print(f"\n{'hdc, by dimension':40}" + "".join(f"{d:8}" for d in DIMENSIONS))
@@ -210,7 +224,7 @@ def main(name: str) -> None:
     # sets by hand for this dataset
     kernels = graph_kernels(graphs, T_MAXES)
     encode_nyshd, setting = nyshd.with_chosen_setting(
-        kernels, labels, train, test
+        kernels, labels, train, test, balanced=balanced
     )
     their_t_max = THEIR_T_MAX[name]
     nyshd_encoders: list[tuple[str, nyshd.Encoder]] = [
