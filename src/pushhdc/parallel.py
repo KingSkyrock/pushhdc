@@ -36,6 +36,13 @@ def scoring(
     pool = Pool(workers, initializer=_init_worker, initargs=(evaluate,))
     try:
         yield lambda genomes: list(pool.imap(_evaluate_in_worker, genomes))
-    finally:
+    except BaseException:
+        # an interrupt or an error can leave evaluations running in the
+        # workers, which can take minutes each. stop the workers now rather
+        # than wait for those evaluations to finish
+        pool.terminate()
+        pool.join()
+        raise
+    else:
         pool.close()
         pool.join()

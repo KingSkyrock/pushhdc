@@ -9,7 +9,8 @@ picked. `program_text` prints a program.
 The library has two halves that share only `fitness` and `kernel`. The search
 works with any evaluator and never touches hvs or Push instructions:
 
-- `evolution` holds `evolve`
+- `evolution` holds `evolve`, and `annealing` holds `anneal`, which searches
+  the same genomes by simulated annealing and gives back the same `Result`
 - `choice` holds `choose` and `tune_ints`, which pick the program that a run
   gives back
 - `dedup` scores each different encoding once, and `clearing` keeps programs
@@ -35,6 +36,7 @@ The scoring turns a program into hvs and scores them:
 checks that the imports keep to these layers (see `pyproject.toml`).
 """
 
+from pushhdc.annealing import anneal
 from pushhdc.choice import choose, tune_ints
 from pushhdc.encoder_ops import program_text
 from pushhdc.evaluation import Evaluator, centroid_accuracy
@@ -50,6 +52,7 @@ __all__ = [
     "Lookup",
     "Result",
     "ScoredGenome",
+    "anneal",
     "centroid_accuracy",
     "choose",
     "evolve",

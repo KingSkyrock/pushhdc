@@ -52,6 +52,7 @@ name = "Layers, from the search and scoring down to the vendored pyshgp"
 type = "layers"
 containers = ["pushhdc"]
 layers = [
+    "annealing",
     "choice | evolution | evaluation",
     "clearing | dedup | parallel | encoder_ops",
     "push_hdc | units | recording",
@@ -65,6 +66,7 @@ layers = [
 name = "The search knows nothing about hvs or Push instructions"
 type = "forbidden"
 source_modules = [
+    "pushhdc.annealing",
     "pushhdc.choice",
     "pushhdc.evolution",
     "pushhdc.clearing",
@@ -100,6 +102,7 @@ source_modules = [
     "pushhdc.hypervector",
 ]
 forbidden_modules = [
+    "pushhdc.annealing",
     "pushhdc.choice",
     "pushhdc.evolution",
     "pushhdc.clearing",

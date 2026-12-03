@@ -20,14 +20,34 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from pushhdc.annealing import anneal
 from pushhdc.choice import choose, tune_ints
 from pushhdc.encoder_ops import program_text
 from pushhdc.evaluation import Evaluator, accuracy_of, centroid_accuracy
-from pushhdc.evolution import evolve
+from pushhdc.evolution import Result, evolve
+from pushhdc.fitness import Fitness, Progress
 from pushhdc.inputs import Lookup
 
 CHOICE_CODEBOOKS = range(200, 208)
 REPORT_CODEBOOKS = range(100, 105)
+
+# a search gets the spawner, the evaluator of the search, the seed, the
+# number of workers and where to tell its progress, and gives back what
+# `evolve` and `anneal` give back
+type Search = Callable[[Any, Evaluator, int, int, Progress | None], Result]
+
+
+def _evolve(
+    spawner: Any,
+    evaluator: Evaluator,
+    seed: int,
+    workers: int,
+    progress: Progress | None,
+) -> Result:
+    return evolve(
+        spawner, evaluator, seed=seed, workers=workers, progress=progress
+    )
+
 
 # `write_report` writes here, at the top of the repo
 RESULTS = Path(__file__).parents[1] / "results"
@@ -74,6 +94,11 @@ class Report:
     accuracy: Accuracy
     before_tuning: Accuracy | None
     balanced: bool = False
+    # what a comparison of searches needs and the report does not print. the
+    # number of genes of the encoder, and the best fitness of the search
+    # after its random start and after each of its steps or generations
+    genome_length: int = 0
+    history: tuple[Fitness, ...] = ()
 
     def __str__(self) -> str:
         name = "balanced accuracy" if self.balanced else "accuracy"
@@ -117,6 +142,8 @@ def evolve_and_report(
     learning_rate: float | None = None,
     workers: int | None = None,
     balanced_accuracy: bool = False,
+    search: Search = _evolve,
+    progress: Progress | None = None,
 ) -> Report:
     """runs the shared protocol on one dataset and gives back what it found.
     it evolves an encoder on codebook `seed`, chooses one of the finalists on
@@ -132,8 +159,16 @@ def evolve_and_report(
     rate, so the encoder can be compared with NysHD on either classifier.
     scoring runs in `workers` processes, or in one for each CPU. with
     `balanced_accuracy`, evolution, the choice, the tuning and the report all
-    use balanced accuracy (see `Evaluator`).
+    use balanced accuracy (see `Evaluator`). `search` is what finds the
+    finalists, `evolve` unless it is another search such as `anneal` (see
+    `anneal_and_report`). everything after the search is the same. `progress`
+    gets the stages of the search and then "choosing", "tuning ints" and
+    "reporting", each with 0 parts counted (see `pushhdc.fitness.Progress`).
     """
+
+    def announce(stage: str) -> None:
+        if progress is not None:
+            progress(stage, 0, 0)
 
     # the number of a codebook also seeds its folds, because a program can
     # score high on one set of folds by chance, the same as on one codebook
@@ -158,11 +193,12 @@ def evolve_and_report(
     search_evaluator = evaluator(seed)
     # tuning tries the same range of ints that new genes get in evolution
     top = search_evaluator.largest_int
-    result = evolve(
-        search_evaluator.spawner(), search_evaluator, seed=seed, workers=workers
+    result = search(
+        search_evaluator.spawner(), search_evaluator, seed, workers, progress
     )
     # the evaluator of the search can be big, and it is not used again
     del search_evaluator
+    announce("choosing")
     chosen, fitness = choose(
         result.finalists, choice_evaluators, workers=workers
     )
@@ -170,6 +206,7 @@ def evolve_and_report(
     # ints to try
     genome = chosen
     if unit_ops:
+        announce("tuning ints")
         genome, fitness = tune_ints(
             chosen, choice_evaluators, top=top, workers=workers
         )
@@ -177,6 +214,7 @@ def evolve_and_report(
     # tuning can fix ints that evolution got wrong, and so hide a change in
     # how well evolution searches. so the accuracy from before the tuning
     # gets reported too
+    announce("reporting")
     reported = _report_accuracies(
         [genome, chosen] if unit_ops else [genome],
         evaluator,
@@ -192,7 +230,36 @@ def evolve_and_report(
         accuracy=reported[0],
         before_tuning=reported[1] if unit_ops else None,
         balanced=balanced_accuracy,
+        genome_length=len(genome),
+        history=tuple(result.history),
     )
+
+
+def anneal_and_report(
+    *args: Any, settings: dict[str, Any] | None = None, **kwargs: Any
+) -> Report:
+    """`evolve_and_report` with simulated annealing as the search. `settings`
+    are the keyword arguments of `anneal` besides the seed and the workers,
+    for example `{"chains": 10, "steps": 500}`. every other argument is the
+    same as in `evolve_and_report`."""
+
+    def search(
+        spawner: Any,
+        evaluator: Evaluator,
+        seed: int,
+        workers: int,
+        progress: Progress | None,
+    ) -> Result:
+        return anneal(
+            spawner,
+            evaluator,
+            seed=seed,
+            workers=workers,
+            progress=progress,
+            **(settings or {}),
+        )
+
+    return evolve_and_report(*args, search=search, **kwargs)
 
 
 def write_report(
